@@ -4,6 +4,7 @@ import { hashPassword, needsRehash, verifyPassword } from "../utils/password.js"
 import { forgetSession } from "./session.service.js";
 import { verifyEmailOtp } from "./otp.service.js";
 import { verifyEmailVerifyToken } from "../utils/jwt.js";
+import { decryptText } from "../utils/crypto.js";
 
 export type CustomerSafe = {
   id: string;
@@ -189,7 +190,16 @@ export type JoinedRoom = {
   logoUrl: string | null;
   membersCount: number;
   joinedAt: string;
+  /** False when the customer muted this shop's notifications. */
+  notificationsEnabled: boolean;
+  /** The newest message in the room that the customer can see, or null when there is none. */
+  lastMessage: { text: string; at: string; fromShop: boolean } | null;
+  /** Messages from others since the customer last read the room, capped at UNREAD_CAP. */
+  unreadCount: number;
 };
+
+/** The count shown as "99+" past this, and the most the query ever has to count. */
+const UNREAD_CAP = 99;
 
 /** No customer is expected to follow more shops than this; the cap keeps the response bounded. */
 const MAX_JOINED_ROOMS = 200;
@@ -202,6 +212,7 @@ export async function getJoinedRooms(customerId: string): Promise<JoinedRoom[]> 
     take: MAX_JOINED_ROOMS,
     select: {
       joinedAt: true,
+      notificationsEnabled: true,
       room: {
         select: {
           id: true,
@@ -212,14 +223,57 @@ export async function getJoinedRooms(customerId: string): Promise<JoinedRoom[]> 
     },
   });
 
-  return memberships.map((m) => ({
-    roomId: m.room.id,
-    shopName: m.room.shop.shopName,
-    category: m.room.shop.category,
-    logoUrl: m.room.shop.logoUrl,
-    membersCount: m.room.membersCount,
-    joinedAt: m.joinedAt.toISOString(),
-  }));
+  if (memberships.length === 0) return [];
+
+  // Two queries for every room at once, never one per room.
+  const roomIds = memberships.map((m) => m.room.id);
+  const [lastMessages, unread] = await Promise.all([
+    prisma.$queryRaw<{ roomId: string; text: string; createdAt: Date; senderType: string }[]>(Prisma.sql`
+      SELECT DISTINCT ON (msg."roomId") msg."roomId", msg."text", msg."createdAt", msg."senderType"::text AS "senderType"
+      FROM "Message" msg
+      LEFT JOIN "RoomViewerState" v ON v."roomId" = msg."roomId" AND v."viewerKey" = ${customerId}
+      WHERE msg."roomId" IN (${Prisma.join(roomIds)})
+        AND msg."deletedForEveryone" = false
+        AND (v."clearedAt" IS NULL OR msg."createdAt" > v."clearedAt")
+        AND NOT EXISTS (SELECT 1 FROM "MessageHiddenFor" h WHERE h."messageId" = msg."id" AND h."viewerKey" = ${customerId})
+      ORDER BY msg."roomId", msg."createdAt" DESC
+    `),
+    prisma.$queryRaw<{ roomId: string; n: number }[]>(Prisma.sql`
+      SELECT ranked."roomId", COUNT(*)::int AS n
+      FROM (
+        SELECT msg."roomId",
+               ROW_NUMBER() OVER (PARTITION BY msg."roomId" ORDER BY msg."createdAt" DESC) AS rn
+        FROM "Message" msg
+        LEFT JOIN "RoomViewerState" v ON v."roomId" = msg."roomId" AND v."viewerKey" = ${customerId}
+        WHERE msg."roomId" IN (${Prisma.join(roomIds)})
+          AND msg."deletedForEveryone" = false
+          AND msg."customerId" IS DISTINCT FROM ${customerId}
+          AND msg."createdAt" > COALESCE(v."lastReadAt", 'epoch'::timestamp)
+          AND (v."clearedAt" IS NULL OR msg."createdAt" > v."clearedAt")
+          AND NOT EXISTS (SELECT 1 FROM "MessageHiddenFor" h WHERE h."messageId" = msg."id" AND h."viewerKey" = ${customerId})
+      ) ranked
+      WHERE ranked.rn <= ${UNREAD_CAP}
+      GROUP BY ranked."roomId"
+    `),
+  ]);
+  const lastByRoom = new Map(lastMessages.map((m) => [m.roomId, m]));
+  const unreadByRoom = new Map(unread.map((u) => [u.roomId, u.n]));
+
+  return memberships.map((m) => {
+    const last = lastByRoom.get(m.room.id);
+    return {
+      roomId: m.room.id,
+      shopName: m.room.shop.shopName,
+      category: m.room.shop.category,
+      logoUrl: m.room.shop.logoUrl,
+      membersCount: m.room.membersCount,
+      joinedAt: m.joinedAt.toISOString(),
+      notificationsEnabled: m.notificationsEnabled,
+      // Message text is stored encrypted, so it is decrypted before it is shortened.
+      lastMessage: last ? { text: decryptText(last.text).slice(0, 140), at: last.createdAt.toISOString(), fromShop: last.senderType === "SHOPKEEPER" } : null,
+      unreadCount: unreadByRoom.get(m.room.id) ?? 0,
+    };
+  });
 }
 
 export async function googleAuthCustomer(input: {

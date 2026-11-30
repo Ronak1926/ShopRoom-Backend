@@ -23,6 +23,13 @@ model Customer {
   emailVerified       Boolean   @default(false)
   /// Bumped to invalidate every session issued before it (sign out everywhere).
   tokenVersion        Int       @default(0)
+  /// Quiet hours for pushes, as minutes after local midnight (0-1439). Both set means on; the window may cross midnight.
+  quietStartMin       Int?
+  quietEndMin         Int?
+  /// The device's offset from UTC in minutes, refreshed whenever the preferences are saved. Local time = UTC + this.
+  utcOffsetMin        Int?
+  /// Location based offers only reach this customer when the shop is within this many km. Null means no limit.
+  maxOfferRadiusKm    Int?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 

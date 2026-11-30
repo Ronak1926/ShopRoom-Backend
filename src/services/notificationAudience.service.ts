@@ -8,6 +8,9 @@
  *     even if they are also inside the radius.
  *   - A customer is only "nearby" if they allow location access and their
  *     reported location is recent.
+ *   - A customer's own preferences hold: nobody is targeted during their quiet
+ *     hours, and a location based offer only reaches them when the shop is
+ *     within the distance they chose.
  *   - Every value reaches Postgres as a bound parameter.
  */
 
@@ -55,6 +58,14 @@ function withinRadius(center: LatLng, radiusKm: number, freshSince: Date): Prism
   const lat = center.latitude;
   const lng = center.longitude;
 
+  const distanceKm = Prisma.sql`(
+    2 * 6371 * asin(LEAST(1, sqrt(
+      power(sin(radians(c."latitude" - ${lat}::double precision) / 2), 2) +
+      cos(radians(${lat}::double precision)) * cos(radians(c."latitude")) *
+      power(sin(radians(c."longitude" - ${lng}::double precision) / 2), 2)
+    )))
+  )`;
+
   const parts: Prisma.Sql[] = [
     Prisma.sql`c."allowLocationAccess" = true`,
     Prisma.sql`c."locationUpdatedAt" >= ${freshSince}`,
@@ -65,19 +76,35 @@ function withinRadius(center: LatLng, radiusKm: number, freshSince: Date): Prism
       Prisma.sql`c."longitude" BETWEEN ${box.minLng}::double precision AND ${box.maxLng}::double precision`,
     );
   }
-  // The box is only a cheap pre-filter; this is the exact great-circle test.
-  parts.push(Prisma.sql`(
-    2 * 6371 * asin(LEAST(1, sqrt(
-      power(sin(radians(c."latitude" - ${lat}::double precision) / 2), 2) +
-      cos(radians(${lat}::double precision)) * cos(radians(c."latitude")) *
-      power(sin(radians(c."longitude" - ${lng}::double precision) / 2), 2)
-    )))
-  ) <= ${radiusKm}::double precision`);
+  // The box is only a cheap pre-filter; this is the exact great-circle test, and the customer's own limit.
+  parts.push(Prisma.sql`${distanceKm} <= ${radiusKm}::double precision`);
+  parts.push(Prisma.sql`(c."maxOfferRadiusKm" IS NULL OR ${distanceKm} <= c."maxOfferRadiusKm"::double precision)`);
 
   return Prisma.sql`(${Prisma.join(parts, " AND ")})`;
 }
 
+/**
+ * True when it is not inside the customer's quiet hours. Local time is UTC plus the customer's stored offset;
+ * a window such as 22:00 to 07:00 crosses midnight. No quiet hours set (or no offset known) means always open.
+ */
+function outsideQuietHours(now: Date): Prisma.Sql {
+  const utcMinute = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const local = Prisma.sql`(((${utcMinute}::int + c."utcOffsetMin") % 1440 + 1440) % 1440)`;
+  return Prisma.sql`(
+    c."quietStartMin" IS NULL OR c."quietEndMin" IS NULL OR c."utcOffsetMin" IS NULL OR NOT (
+      CASE WHEN c."quietStartMin" <= c."quietEndMin"
+        THEN (${local} >= c."quietStartMin" AND ${local} < c."quietEndMin")
+        ELSE (${local} >= c."quietStartMin" OR ${local} < c."quietEndMin")
+      END
+    )
+  )`;
+}
+
 export function buildAudienceCondition(spec: AudienceSpec, now = new Date()): Prisma.Sql {
+  return Prisma.sql`(${audienceCore(spec, now)} AND ${outsideQuietHours(now)})`;
+}
+
+function audienceCore(spec: AudienceSpec, now: Date): Prisma.Sql {
   const isMember = Prisma.sql`m."id" IS NOT NULL AND m."notificationsEnabled" = true`;
   const joinedClause = spec.membersJoinedBefore
     ? Prisma.sql` AND m."joinedAt" <= ${spec.membersJoinedBefore}`

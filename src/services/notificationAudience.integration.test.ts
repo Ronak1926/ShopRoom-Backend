@@ -188,4 +188,65 @@ describe("resolveAudienceDevices", { skip: !enabled }, () => {
     assert.ok(inside.size > 0 && inside.size < points.length, "grid straddles the radius");
     assert.deepEqual([...resolved].sort(), [...inside].sort());
   });
+
+  describe("a customer's own preferences", () => {
+    const minutesNow = () => {
+      const now = new Date();
+      return now.getUTCHours() * 60 + now.getUTCMinutes();
+    };
+    const wrap = (m: number) => ((m % 1440) + 1440) % 1440;
+
+    async function twoMembers() {
+      await resetDatabase(prisma);
+      ({ roomId } = await createShop(prisma));
+      return {
+        quiet: await createCustomer(prisma, { member: { roomId } }),
+        awake: await createCustomer(prisma, { member: { roomId } }),
+      };
+    }
+
+    it("skips a member whose quiet hours include right now, and keeps everyone else", async () => {
+      const { quiet, awake } = await twoMembers();
+      const now = minutesNow();
+      await prisma.customer.update({ where: { id: quiet.customerId }, data: { quietStartMin: wrap(now - 30), quietEndMin: wrap(now + 30), utcOffsetMin: 0 } });
+      assert.deepEqual(await tokensFor({ roomId, kind: "ROOM_MEMBERS" }), sorted(awake.tokens));
+    });
+
+    it("reads quiet hours in the customer's own time, not UTC", async () => {
+      const { quiet } = await twoMembers();
+      const now = minutesNow();
+      // Local time is five and a half hours ahead of UTC. A window around that local time is active...
+      const local = wrap(now + 330);
+      await prisma.customer.update({ where: { id: quiet.customerId }, data: { quietStartMin: wrap(local - 10), quietEndMin: wrap(local + 10), utcOffsetMin: 330 } });
+      assert.ok(!(await tokensFor({ roomId, kind: "ROOM_MEMBERS" })).includes(quiet.tokens[0]), "inside their local window");
+      // ...and the same window read as UTC would be hours away, so with no offset known it does not apply.
+      await prisma.customer.update({ where: { id: quiet.customerId }, data: { utcOffsetMin: null } });
+      assert.ok((await tokensFor({ roomId, kind: "ROOM_MEMBERS" })).includes(quiet.tokens[0]), "no offset, no quiet hours");
+    });
+
+    it("handles a window that crosses midnight, such as 22:00 to 07:00", async () => {
+      const { quiet } = await twoMembers();
+      const now = minutesNow();
+      // From 5 minutes ago round the clock to 10 minutes ago: nearly all day, and it contains now.
+      await prisma.customer.update({ where: { id: quiet.customerId }, data: { quietStartMin: wrap(now - 5), quietEndMin: wrap(now - 10), utcOffsetMin: 0 } });
+      assert.ok(!(await tokensFor({ roomId, kind: "ROOM_MEMBERS" })).includes(quiet.tokens[0]), "now is inside a long window that wraps past midnight");
+      // From 5 minutes ahead round the clock to 5 minutes ago: it wraps too, but now falls in the gap.
+      await prisma.customer.update({ where: { id: quiet.customerId }, data: { quietStartMin: wrap(now + 5), quietEndMin: wrap(now - 5), utcOffsetMin: 0 } });
+      assert.ok((await tokensFor({ roomId, kind: "ROOM_MEMBERS" })).includes(quiet.tokens[0]), "now is in the gap of a wrapped window");
+    });
+
+    it("only applies the distance limit to location based offers, never to the room's own members", async () => {
+      await resetDatabase(prisma);
+      ({ roomId } = await createShop(prisma));
+      const limited = await createCustomer(prisma, { member: { roomId }, location: MID }); // about 6.5 km away
+      const unlimited = await createCustomer(prisma, { member: { roomId }, location: MID });
+      await prisma.customer.update({ where: { id: limited.customerId }, data: { maxOfferRadiusKm: 2 } });
+
+      assert.deepEqual(await tokensFor({ roomId, kind: "ROOM_MEMBERS" }), sorted(limited.tokens, unlimited.tokens), "room members are not distance filtered");
+      assert.deepEqual(await tokensFor({ roomId, kind: "MEMBERS_NEARBY", radiusKm: 10, center: MUMBAI }), sorted(unlimited.tokens), "the 2 km limit keeps a 6.5 km offer out");
+
+      await prisma.customer.update({ where: { id: limited.customerId }, data: { maxOfferRadiusKm: 10 } });
+      assert.deepEqual(await tokensFor({ roomId, kind: "MEMBERS_NEARBY", radiusKm: 10, center: MUMBAI }), sorted(limited.tokens, unlimited.tokens), "a 10 km limit lets it through");
+    });
+  });
 });

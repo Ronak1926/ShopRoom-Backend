@@ -16,6 +16,13 @@ import {
   registerDeviceHandler,
   unregisterDeviceHandler,
 } from "../controllers/customerDevice.controller.js";
+import {
+  getPreferencesHandler,
+  listDevicesHandler,
+  muteRoomHandler,
+  removeDeviceHandler,
+  updatePreferencesHandler,
+} from "../controllers/customerPreferences.controller.js";
 import { exportCustomerDataHandler } from "../controllers/dataExport.controller.js";
 import { listCustomerSecurityEventsHandler } from "../controllers/securityEvents.controller.js";
 import { mfaHandlers } from "../controllers/mfa.controller.js";
@@ -71,6 +78,11 @@ customersRouter.post("/me/mfa/disable", requireCustomerAuth, mfaManageLimiter, c
 customersRouter.post("/me/mfa/recovery-codes", requireCustomerAuth, mfaManageLimiter, customerMfa.recoveryCodes);
 customersRouter.post("/login/mfa", mfaLoginIpLimiter, mfaLoginAccountLimiter, customerMfa.completeLogin);
 customersRouter.get("/me/rooms", requireCustomerAuth, meRoomsHandler);
+customersRouter.patch("/me/rooms/:roomId", requireCustomerAuth, muteRoomHandler);
+customersRouter.get("/me/preferences", requireCustomerAuth, getPreferencesHandler);
+customersRouter.patch("/me/preferences", requireCustomerAuth, updatePreferencesHandler);
+customersRouter.get("/me/devices", requireCustomerAuth, listDevicesHandler);
+customersRouter.delete("/me/devices/:deviceId", requireCustomerAuth, removeDeviceHandler);
 customersRouter.put("/me/location", requireCustomerAuth, locationLimiter, reportLocationHandler);
 customersRouter.post("/me/devices", requireCustomerAuth, registerDeviceHandler);
 customersRouter.delete("/me/devices", requireCustomerAuth, unregisterDeviceHandler);

@@ -36,23 +36,6 @@ const roundKm = (km: number) => Math.round(km * 10) / 10;
 
 const ACTIVE_WINDOW_MS = 24 * 3_600_000;
 
-/** Which of these rooms had a chat message or a notification in the last day. */
-async function activeTodayAmong(roomIds: string[], now = new Date()): Promise<Set<string>> {
-  if (roomIds.length === 0) return new Set();
-  const since = new Date(now.getTime() - ACTIVE_WINDOW_MS);
-  const [messages, sends] = await Promise.all([
-    prisma.message.groupBy({
-      by: ["roomId"],
-      where: { roomId: { in: roomIds }, createdAt: { gte: since }, deletedForEveryone: false },
-    }),
-    prisma.notificationSend.groupBy({
-      by: ["roomId"],
-      where: { roomId: { in: roomIds }, createdAt: { gte: since }, status: "SENT" },
-    }),
-  ]);
-  return new Set([...messages, ...sends].map((row) => row.roomId));
-}
-
 // ── Discover ──────────────────────────────────────────────────────────────────
 
 export interface DiscoverQuery {
@@ -62,86 +45,96 @@ export interface DiscoverQuery {
   limit: number;
 }
 
-const roomCardSelect = {
-  id: true,
-  coverUrl: true,
-  membersCount: true,
-  inviteCode: true,
-  shop: {
-    select: { shopName: true, category: true, logoUrl: true, city: true, latitude: true, longitude: true },
-  },
-} satisfies Prisma.RoomSelect;
-
-type RoomRow = Prisma.RoomGetPayload<{ select: typeof roomCardSelect }>;
-
-/** SQL for the great-circle distance in km from `from` to a shop row `s`; NULL when the shop has no position. */
-function distanceSql(from: Position): Prisma.Sql {
-  return Prisma.sql`CASE WHEN s."latitude" IS NULL OR s."longitude" IS NULL THEN NULL ELSE
-    12742 * asin(sqrt(least(1,
-      power(sin(radians(s."latitude" - ${from.latitude}::float8) / 2), 2) +
-      cos(radians(${from.latitude}::float8)) * cos(radians(s."latitude")) *
-      power(sin(radians(s."longitude" - ${from.longitude}::float8) / 2), 2)))) END`;
+/**
+ * Everything a room card shows, in one read. "Joined" and "active today" come from the room's own relations
+ * (at most one row each), so they are part of the same SQL statement rather than two more round trips.
+ */
+function roomCardSelectFor(customerId: string, activeSince: Date) {
+  return {
+    id: true,
+    coverUrl: true,
+    membersCount: true,
+    inviteCode: true,
+    shop: {
+      select: { shopName: true, category: true, logoUrl: true, city: true, latitude: true, longitude: true },
+    },
+    memberships: { where: { customerId }, select: { id: true }, take: 1 },
+    messages: { where: { createdAt: { gte: activeSince }, deletedForEveryone: false }, select: { id: true }, take: 1 },
+    notificationSends: { where: { createdAt: { gte: activeSince }, status: "SENT" as const }, select: { id: true }, take: 1 },
+  } satisfies Prisma.RoomSelect;
 }
 
+type RoomRow = Prisma.RoomGetPayload<{ select: ReturnType<typeof roomCardSelectFor> }>;
+
+/**
+ * SQL for the great-circle distance in km from the customer `c` to a shop row `s`. It is NULL when either has no
+ * position or the customer has not allowed location use, so the ranking needs no separate look-up of the customer.
+ */
+const DISTANCE_SQL = Prisma.sql`CASE WHEN c."allowLocationAccess" AND c."latitude" IS NOT NULL AND c."longitude" IS NOT NULL
+      AND s."latitude" IS NOT NULL AND s."longitude" IS NOT NULL THEN
+    12742 * asin(sqrt(least(1,
+      power(sin(radians(s."latitude" - c."latitude") / 2), 2) +
+      cos(radians(c."latitude")) * cos(radians(s."latitude")) *
+      power(sin(radians(s."longitude" - c."longitude") / 2), 2)))) ELSE NULL END`;
+
 export async function discoverRooms(customerId: string, query: DiscoverQuery) {
-  const position = await consentedPosition(customerId);
   const categoryFilter =
     query.category && query.category !== "All"
       ? { shop: { category: { equals: query.category, mode: "insensitive" as const } } }
       : {};
   const offset = query.page * query.limit;
+  const select = roomCardSelectFor(customerId, new Date(Date.now() - ACTIVE_WINDOW_MS));
 
-  // Order the page. "nearest" ranks by distance in SQL (rooms without a known
-  // distance last); "popular" ranks by member count.
-  let rows: RoomRow[];
-  let distances = new Map<string, number | null>();
-
-  if (query.sort === "popular") {
-    rows = await prisma.room.findMany({
-      where: categoryFilter,
-      orderBy: [{ membersCount: "desc" }, { id: "asc" }],
-      skip: offset,
-      take: query.limit,
-      select: roomCardSelect,
-    });
-  } else {
+  // The page of rooms and the numbers around it need nothing from each other, so they are asked for together:
+  // the database is reached once (popular) or twice (nearest, which ranks first and then loads the winners).
+  const loadPage = async (): Promise<{ rows: RoomRow[]; position: Position | null; distances: Map<string, number | null> }> => {
+    if (query.sort === "popular") {
+      const [position, rows] = await Promise.all([
+        consentedPosition(customerId),
+        prisma.room.findMany({
+          where: categoryFilter,
+          orderBy: [{ membersCount: "desc" }, { id: "asc" }],
+          skip: offset,
+          take: query.limit,
+          select,
+        }),
+      ]);
+      return { rows, position, distances: new Map() };
+    }
     const categorySql =
       query.category && query.category !== "All"
         ? Prisma.sql`WHERE lower(s."category") = lower(${query.category})`
         : Prisma.empty;
-    const distance = position ? distanceSql(position) : Prisma.sql`NULL::float8`;
     const ranked = await prisma.$queryRaw<{ id: string; distance: number | null }[]>(Prisma.sql`
-      SELECT r."id", ${distance} AS "distance"
+      SELECT r."id", ${DISTANCE_SQL} AS "distance"
       FROM "Room" r
       JOIN "Shop" s ON s."id" = r."shopId"
+      LEFT JOIN "Customer" c ON c."id" = ${customerId}
       ${categorySql}
       ORDER BY "distance" ASC NULLS LAST, r."id" ASC
       LIMIT ${query.limit} OFFSET ${offset}
     `);
-    distances = new Map(ranked.map((r) => [r.id, r.distance]));
-    const found = await prisma.room.findMany({
-      where: { id: { in: ranked.map((r) => r.id) } },
-      select: roomCardSelect,
-    });
+    const found = ranked.length
+      ? await prisma.room.findMany({ where: { id: { in: ranked.map((r) => r.id) } }, select })
+      : [];
     const byId = new Map(found.map((room) => [room.id, room]));
-    rows = ranked.flatMap((r) => byId.get(r.id) ?? []);
-  }
+    return {
+      rows: ranked.flatMap((r) => byId.get(r.id) ?? []),
+      position: null,
+      distances: new Map(ranked.map((r) => [r.id, r.distance])),
+    };
+  };
 
-  const pageIds = rows.map((room) => room.id);
-  const [total, joined, trendingRows, categoryRows, activeToday] = await Promise.all([
+  const [{ rows, position, distances }, total, trendingRows, categoryRows] = await Promise.all([
+    loadPage(),
     prisma.room.count({ where: categoryFilter }),
-    pageIds.length
-      ? prisma.membership.findMany({ where: { customerId, roomId: { in: pageIds } }, select: { roomId: true } })
-      : Promise.resolve([]),
     prisma.room.findMany({
       orderBy: [{ membersCount: "desc" }, { id: "asc" }],
       take: 5,
       select: { id: true, membersCount: true, shop: { select: { shopName: true, category: true, logoUrl: true } } },
     }),
     prisma.shop.groupBy({ by: ["category"], orderBy: { category: "asc" } }),
-    activeTodayAmong(pageIds),
   ]);
-  const joinedIds = new Set(joined.map((m) => m.roomId));
 
   const rooms = rows.map((room) => {
     const km =
@@ -160,8 +153,8 @@ export async function discoverRooms(customerId: string, query: DiscoverQuery) {
       inviteCode: room.inviteCode,
       city: room.shop.city,
       distanceKm: km === null ? null : roundKm(km),
-      activeToday: activeToday.has(room.id),
-      isJoined: joinedIds.has(room.id),
+      activeToday: room.messages.length > 0 || room.notificationSends.length > 0,
+      isJoined: room.memberships.length > 0,
     };
   });
 
@@ -192,10 +185,8 @@ export interface Bounds {
 }
 
 export async function mapPinsFor(customerId: string, bounds: Bounds | null) {
-  const position = await consentedPosition(customerId);
-
-  // One more than the cap tells us whether the result was cut off.
-  const shops = await prisma.shop.findMany({
+  // One more than the cap tells us whether the result was cut off. The position is looked up alongside, not before.
+  const [position, shops] = await Promise.all([consentedPosition(customerId), prisma.shop.findMany({
     where: {
       room: { isNot: null },
       ...(bounds
@@ -217,7 +208,7 @@ export async function mapPinsFor(customerId: string, bounds: Bounds | null) {
       city: true,
       room: { select: { id: true, membersCount: true, coverUrl: true, inviteCode: true } },
     },
-  });
+  })]);
 
   const truncated = shops.length > MAP_PIN_LIMIT;
   const pins = shops.slice(0, MAP_PIN_LIMIT).flatMap((s) => {
@@ -245,32 +236,31 @@ export async function mapPinsFor(customerId: string, bounds: Bounds | null) {
 
 // ── Room members ──────────────────────────────────────────────────────────────
 
-export async function listRoomMembers(
-  roomId: string,
-  shopPosition: { lat: number | null; lng: number | null },
-  page: number,
-  limit: number,
-) {
-  const [memberships, total] = await Promise.all([
+const MEMBER_ROW_SELECT = {
+  joinedAt: true,
+  customer: { select: { id: true, fullName: true, allowLocationAccess: true, latitude: true, longitude: true } },
+} satisfies Prisma.MembershipSelect;
+
+type ShopPosition = { lat: number | null; lng: number | null };
+
+/** One page of members, newest first, with each one's distance from the shop when they have shared a position. */
+async function membersPage(where: Prisma.MembershipWhereInput, shopPosition: Promise<ShopPosition>, page: number, limit: number) {
+  const [memberships, total, shop] = await Promise.all([
     prisma.membership.findMany({
-      where: { roomId },
+      where,
       orderBy: [{ joinedAt: "desc" }, { id: "asc" }],
       skip: page * limit,
       take: limit,
-      select: {
-        joinedAt: true,
-        customer: {
-          select: { id: true, fullName: true, allowLocationAccess: true, latitude: true, longitude: true },
-        },
-      },
+      select: MEMBER_ROW_SELECT,
     }),
-    prisma.membership.count({ where: { roomId } }),
+    prisma.membership.count({ where }),
+    shopPosition,
   ]);
 
   const members = memberships.map((m) => {
     const hasPosition =
-      shopPosition.lat !== null &&
-      shopPosition.lng !== null &&
+      shop.lat !== null &&
+      shop.lng !== null &&
       m.customer.allowLocationAccess &&
       m.customer.latitude !== null &&
       m.customer.longitude !== null;
@@ -281,7 +271,7 @@ export async function listRoomMembers(
       distanceKm: hasPosition
         ? roundKm(
             haversineKm(
-              { latitude: shopPosition.lat!, longitude: shopPosition.lng! },
+              { latitude: shop.lat!, longitude: shop.lng! },
               { latitude: m.customer.latitude!, longitude: m.customer.longitude! },
             ),
           )
@@ -289,4 +279,19 @@ export async function listRoomMembers(
     };
   });
   return { members, total, page, limit, hasMore: (page + 1) * limit < total };
+}
+
+export function listRoomMembers(roomId: string, shopPosition: ShopPosition, page: number, limit: number) {
+  return membersPage({ roomId }, Promise.resolve(shopPosition), page, limit);
+}
+
+/**
+ * The signed-in shopkeeper's own room, found through their shop inside the query itself, so asking for it takes one
+ * database round trip and cannot reach anyone else's room. A shopkeeper without a room gets an empty list.
+ */
+export function listOwnRoomMembers(shopkeeperId: string, page: number, limit: number) {
+  const position = prisma.shop
+    .findUnique({ where: { ownerId: shopkeeperId }, select: { latitude: true, longitude: true } })
+    .then((shop) => ({ lat: shop?.latitude ?? null, lng: shop?.longitude ?? null }));
+  return membersPage({ room: { shop: { ownerId: shopkeeperId } } }, position, page, limit);
 }

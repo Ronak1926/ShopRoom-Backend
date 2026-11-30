@@ -289,5 +289,36 @@ describe("room discovery, map pins and member lists", { skip: !enabled }, () => 
       const stranger = await viewer();
       assert.equal((await t.call("GET", `/api/rooms/${room.roomId}/members`, { token: stranger.token })).status, 403);
     });
+
+    it("lets a shopkeeper ask for their own room as \"mine\", with the same answer as by id", async () => {
+      const { room } = await crowd(12);
+      const owner = t.shopkeeperToken(room.shopkeeperId);
+      const mine = await t.call("GET", "/api/rooms/mine/members?limit=5&page=1", { token: owner });
+      const byId = await t.call("GET", `/api/rooms/${room.roomId}/members?limit=5&page=1`, { token: owner });
+      assert.equal(mine.status, 200);
+      assert.deepEqual(mine.json, byId.json);
+      assert.equal(mine.json.total, 12);
+    });
+
+    it("never shows one shopkeeper another's room through \"mine\", and gives a roomless shopkeeper an empty list", async () => {
+      const { room } = await crowd(3);
+      const other = await shop({ name: "Quiet", km: 1 });
+      const otherView = await t.call("GET", "/api/rooms/mine/members", { token: t.shopkeeperToken(other.shopkeeperId) });
+      assert.equal(otherView.status, 200);
+      assert.equal(otherView.json.total, 0, "only their own, empty, room");
+      assert.ok(room.roomId !== other.roomId);
+
+      const bare = await createShop(t.prisma);
+      await t.prisma.room.delete({ where: { id: bare.roomId } });
+      const empty = await t.call("GET", "/api/rooms/mine/members", { token: t.shopkeeperToken(bare.shopkeeperId) });
+      assert.equal(empty.status, 200);
+      assert.deepEqual(empty.json.members, []);
+      assert.equal(empty.json.total, 0);
+    });
+
+    it("answers \"mine\" with 404 for a customer, who has no room of their own", async () => {
+      const stranger = await viewer();
+      assert.equal((await t.call("GET", "/api/rooms/mine/members", { token: stranger.token })).status, 404);
+    });
   });
 });

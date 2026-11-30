@@ -46,7 +46,9 @@ app.use(
     credentials: true,
     // Without this the page cannot read the file name of a download ("Download my data") from another origin.
     exposedHeaders: ["Content-Disposition"],
-    maxAge: 600,
+    // How long a browser may reuse a preflight answer. Each distinct URL needs its own, and every one costs a full
+    // round trip before the real request, so ask for the longest the browser allows (Chrome caps it at 2 hours).
+    maxAge: 86_400,
   }),
 );
 

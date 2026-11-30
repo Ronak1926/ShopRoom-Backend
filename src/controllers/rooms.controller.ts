@@ -24,6 +24,7 @@ import {
   ROOM_MEMBERS_DEFAULT_LIMIT,
   ROOM_MEMBERS_MAX_LIMIT,
   discoverRooms as discoverRoomsService,
+  listOwnRoomMembers,
   listRoomMembers,
   mapPinsFor,
 } from "../services/roomDiscovery.service.js";
@@ -156,6 +157,9 @@ export async function getRoomDetails(req: Request, res: Response): Promise<void>
 // ?page=0&limit=200 (max 500); `total` is the full member count.
 // Auth: requireAnyAuth.
 
+/** The room id a shopkeeper can use in place of their own room's real id. */
+const OWN_ROOM = "mine";
+
 const membersQuerySchema = z.object({
   page: pagingNumber(0, 10_000, 0),
   limit: pagingNumber(1, ROOM_MEMBERS_MAX_LIMIT, ROOM_MEMBERS_DEFAULT_LIMIT),
@@ -163,6 +167,19 @@ const membersQuerySchema = z.object({
 
 export async function getRoomMembers(req: Request, res: Response): Promise<void> {
   const { roomId } = req.params as { roomId: string };
+
+  // "mine" is the signed-in shopkeeper's own room, so the dashboard can ask for its members in the same breath as
+  // everything else instead of waiting to learn the room id first. Customers have no room of their own.
+  if (roomId === OWN_ROOM) {
+    if (!req.shopkeeperId) {
+      res.status(404).json({ message: "Room not found" });
+      return;
+    }
+    const { page, limit } = membersQuerySchema.parse(req.query);
+    res.json(await listOwnRoomMembers(req.shopkeeperId, page, limit));
+    return;
+  }
+
   const ctx: SenderContext = req.customerId
     ? { customerId: req.customerId }
     : { shopkeeperId: req.shopkeeperId! };

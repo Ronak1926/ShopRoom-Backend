@@ -31,10 +31,9 @@ export interface ShopMembersPage {
 }
 
 export async function listShopMembers(shopkeeperId: string, query: MembersQuery): Promise<ShopMembersPage> {
-  const shop = await prisma.shop.findUnique({ where: { ownerId: shopkeeperId }, select: { room: { select: { id: true } } } });
-  if (!shop?.room) return { members: [], total: 0, page: query.page, limit: query.limit, totalPages: 0 };
-
-  const where: Prisma.MembershipWhereInput = { roomId: shop.room.id };
+  // Scoped to the signed-in owner's own room in the query itself, so no separate look-up of the room is needed
+  // (a shopkeeper without a room simply matches nothing).
+  const where: Prisma.MembershipWhereInput = { room: { shop: { ownerId: shopkeeperId } } };
   if (query.notifications) where.notificationsEnabled = query.notifications === "on";
   if (query.q) {
     const needle = escapeLike(query.q);

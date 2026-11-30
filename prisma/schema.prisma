@@ -1,6 +1,9 @@
 generator client {
   provider = "prisma-client"
   output   = "../src/generated"
+  // Relations selected in one read are fetched with a single joined SQL statement instead of one statement per
+  // level (shop, then room, then members, then customer). Each statement is a network round trip to the database.
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {

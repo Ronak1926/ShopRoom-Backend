@@ -218,3 +218,11 @@ export const newsletterUnsubscribeLimiter = limiter(
   30,
   "Too many attempts. Please try again later.",
 );
+// Read by the web app's server about once an hour to fill the landing page; the answer is cached, so this is a
+// ceiling against someone hammering a public endpoint that runs three counts.
+export const publicStatsLimiter = limiter(
+  "public-stats",
+  60 * MINUTE,
+  60,
+  "Too many requests. Please try again later.",
+);

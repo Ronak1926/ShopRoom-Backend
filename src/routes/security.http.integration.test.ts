@@ -47,6 +47,8 @@ const PUBLIC_ROUTES = new Set([
   "POST /api/public/newsletter",
   // authenticated by the signed token in the emailed link (an HMAC of the address); rate limited
   "POST /api/public/newsletter/unsubscribe",
+  // the landing page's headline numbers: no input, three plain counts and nothing about any account; rate limited and cacheable
+  "GET /api/public/stats",
   // second step of signing in: authenticated by the short-lived token from the password step; throttled per account
   "POST /api/customers/login/mfa",
   // ends the browser session: needs no session on purpose (it only clears the caller's own cookie)

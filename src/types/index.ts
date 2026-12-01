@@ -92,4 +92,6 @@ export interface InvitePreview {
   shop: ShopPublic;
   membersCount: number;
   inviteCode: string;
+  /** The welcome offer joining earns, or null when the shop has none switched on. */
+  offer: { title: string; validDays: number } | null;
 }

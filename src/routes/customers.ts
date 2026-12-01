@@ -24,6 +24,7 @@ import {
   updatePreferencesHandler,
 } from "../controllers/customerPreferences.controller.js";
 import { exportCustomerDataHandler } from "../controllers/dataExport.controller.js";
+import { listMyCouponsHandler } from "../controllers/welcomeOffer.controller.js";
 import { listCustomerSecurityEventsHandler } from "../controllers/securityEvents.controller.js";
 import { mfaHandlers } from "../controllers/mfa.controller.js";
 import { logoutHandler } from "../controllers/session.controller.js";
@@ -78,6 +79,7 @@ customersRouter.post("/me/mfa/disable", requireCustomerAuth, mfaManageLimiter, c
 customersRouter.post("/me/mfa/recovery-codes", requireCustomerAuth, mfaManageLimiter, customerMfa.recoveryCodes);
 customersRouter.post("/login/mfa", mfaLoginIpLimiter, mfaLoginAccountLimiter, customerMfa.completeLogin);
 customersRouter.get("/me/rooms", requireCustomerAuth, meRoomsHandler);
+customersRouter.get("/me/coupons", requireCustomerAuth, listMyCouponsHandler);
 customersRouter.patch("/me/rooms/:roomId", requireCustomerAuth, muteRoomHandler);
 customersRouter.get("/me/preferences", requireCustomerAuth, getPreferencesHandler);
 customersRouter.patch("/me/preferences", requireCustomerAuth, updatePreferencesHandler);

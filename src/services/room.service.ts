@@ -12,6 +12,7 @@
 
 import { prisma } from "../database/prisma.js";
 import type { InvitePreview, GeoJsonPoint } from "../types/index.js";
+import { COUPON_SELECT, OFFER_SELECT, newCouponFor, toCouponView, type CouponView } from "./welcomeOffer.service.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -38,12 +39,13 @@ export async function getRoomByInviteCode(
     where: { inviteCode },
     include: {
       shop: true,
+      welcomeOffer: { select: OFFER_SELECT },
     },
   });
 
   if (!room) throw new Error("Invite code not found");
 
-  const { shop } = room;
+  const { shop, welcomeOffer } = room;
 
   return {
     shop: {
@@ -62,6 +64,8 @@ export async function getRoomByInviteCode(
     },
     membersCount: room.membersCount,
     inviteCode: room.inviteCode,
+    // Only an offer that is switched on is shown, so the invite page can promise what joining gets you.
+    offer: welcomeOffer?.enabled ? { title: welcomeOffer.title, validDays: welcomeOffer.validDays } : null,
   };
 }
 
@@ -72,8 +76,10 @@ export async function getRoomByInviteCode(
  * membership silently (no error, no duplicate row).
  *
  * Side-effect: increments room.membersCount atomically.
+ * Side-effect: when the shop's welcome offer is on and this customer has never had a coupon from this
+ * room, creates theirs in the same transaction (so a join can never succeed without the coupon it earned).
  *
- * @returns `{ alreadyMember: boolean }`
+ * @returns `{ alreadyMember: boolean }`, plus `coupon` when one was just issued
  */
 export async function joinRoom(
   inviteCode: string,
@@ -83,15 +89,18 @@ export async function joinRoom(
   roomId: string;
   shopName: string;
   customerName?: string;
+  coupon: CouponView | null;
 }> {
-  // Single round trip: the existing-membership check rides along with the
-  // room lookup instead of a second sequential query.
+  // Single round trip: the existing-membership check, the offer and any earlier
+  // coupon ride along with the room lookup instead of sequential queries.
   const room = await prisma.room.findUnique({
     where: { inviteCode },
     select: {
       id: true,
       shop: { select: { shopName: true } },
       memberships: { where: { customerId }, select: { id: true }, take: 1 },
+      welcomeOffer: { select: OFFER_SELECT },
+      welcomeCoupons: { where: { customerId }, select: { id: true }, take: 1 },
     },
   });
 
@@ -102,26 +111,33 @@ export async function joinRoom(
       alreadyMember: true,
       roomId: room.id,
       shopName: room.shop.shopName,
+      coupon: null,
     };
   }
 
-  // Create membership + increment counter in a single transaction
-  const [membership] = await prisma.$transaction([
-    prisma.membership.create({
+  // A customer who left and rejoins keeps the coupon they already had; they never earn a second.
+  const newCoupon = room.welcomeCoupons.length === 0 ? newCouponFor(room.welcomeOffer, room.id, customerId) : null;
+
+  // Create membership + increment counter (+ the coupon) in a single transaction
+  const { membership, coupon } = await prisma.$transaction(async (tx) => {
+    const created = await tx.membership.create({
       data: { roomId: room.id, customerId },
       select: { customer: { select: { fullName: true } } },
-    }),
-    prisma.room.update({
+    });
+    await tx.room.update({
       where: { id: room.id },
       data: { membersCount: { increment: 1 } },
-    }),
-  ]);
+    });
+    const issued = newCoupon ? await tx.welcomeCoupon.create({ data: newCoupon, select: COUPON_SELECT }) : null;
+    return { membership: created, coupon: issued };
+  });
 
   return {
     alreadyMember: false,
     roomId: room.id,
     shopName: room.shop.shopName,
     customerName: membership.customer.fullName,
+    coupon: coupon ? toCouponView(coupon) : null,
   };
 }
 

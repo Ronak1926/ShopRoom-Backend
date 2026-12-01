@@ -40,6 +40,7 @@ model Customer {
   roomViewerStates       RoomViewerState[]
   devices                CustomerDevice[]
   notificationRecipients NotificationSendRecipient[]
+  welcomeCoupons         WelcomeCoupon[]
 
   @@index([latitude, longitude])
 }
@@ -365,6 +366,8 @@ model Room {
   viewerStates          RoomViewerState[]
   notificationSends     NotificationSend[]
   notificationSchedules NotificationSchedule[]
+  welcomeOffer          WelcomeOffer?
+  welcomeCoupons        WelcomeCoupon[]
 
   // Media
   coverUrl String? // background/hero image for the room discover card
@@ -389,6 +392,47 @@ model Membership {
 
   @@unique([roomId, customerId])
   @@index([roomId, joinedAt(sort: Desc)])
+  @@index([customerId])
+}
+
+/// A shop's "join and get a coupon" offer. One per room; while it is on, every new member gets one coupon.
+model WelcomeOffer {
+  roomId String @id
+  room   Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  enabled Boolean @default(false)
+  /// What the member gets, in the shop's words: "10% off your first purchase".
+  title   String
+  /// Optional small print: "Minimum purchase of 500 rupees."
+  terms   String?
+  /// How many days after joining the coupon can be used.
+  validDays Int @default(14)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// One coupon a customer received for joining a room. At most one per customer per room, ever: leaving and
+/// rejoining does not earn another. Title, terms and expiry are copied from the offer on the day it was issued,
+/// so editing the offer later never changes a coupon someone already holds.
+model WelcomeCoupon {
+  id         String   @id @default(cuid())
+  roomId     String
+  room       Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  /// Eight unambiguous characters (see utils/couponCode.ts); the shopkeeper types it in at the counter.
+  code       String    @unique
+  title      String
+  terms      String?
+  expiresAt  DateTime
+  redeemedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@unique([roomId, customerId])
+  @@index([roomId, createdAt(sort: Desc)])
   @@index([customerId])
 }
 

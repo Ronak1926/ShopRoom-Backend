@@ -404,6 +404,8 @@ export async function joinShopRoom(req: Request, res: Response): Promise<void> {
         : `Joined ${result.shopName} successfully`,
       roomId: result.roomId,
       alreadyMember: result.alreadyMember,
+      // The coupon the customer just earned by joining, or null (offer off, already a member, or had one before).
+      coupon: result.coupon,
     });
   } catch (err: unknown) {
     const e = err as Error;

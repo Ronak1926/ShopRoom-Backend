@@ -22,6 +22,7 @@ import { listShopkeeperSecurityEventsHandler } from "../controllers/securityEven
 import { mfaHandlers } from "../controllers/mfa.controller.js";
 import { logoutHandler } from "../controllers/session.controller.js";
 import { getInvoiceHandler, setGstinHandler } from "../controllers/invoice.controller.js";
+import { getWelcomeOfferHandler, lookupCouponHandler, redeemCouponHandler, saveWelcomeOfferHandler } from "../controllers/welcomeOffer.controller.js";
 import { requireShopkeeperAuth } from "../middleware/shopkeeperAuth.js";
 import {
   changePasswordHandler,
@@ -36,6 +37,7 @@ import {
   mfaLoginIpLimiter,
   mfaManageLimiter,
   changePasswordLimiter,
+  couponLimiter,
   draftInitAccountLimiter,
   draftLimiter,
   forgotPasswordAccountLimiter,
@@ -107,6 +109,10 @@ shopkeeperRouter.patch("/me/password", requireShopkeeperAuth, changePasswordLimi
 shopkeeperRouter.get("/billing", requireShopkeeperAuth, getBillingHandler);
 shopkeeperRouter.get("/billing/invoices/:paymentId", requireShopkeeperAuth, getInvoiceHandler);
 shopkeeperRouter.put("/billing/gstin", requireShopkeeperAuth, setGstinHandler);
+shopkeeperRouter.get("/welcome-offer", requireShopkeeperAuth, getWelcomeOfferHandler);
+shopkeeperRouter.put("/welcome-offer", requireShopkeeperAuth, saveWelcomeOfferHandler);
+shopkeeperRouter.get("/coupons/:code", requireShopkeeperAuth, couponLimiter, lookupCouponHandler);
+shopkeeperRouter.post("/coupons/:code/redeem", requireShopkeeperAuth, couponLimiter, redeemCouponHandler);
 shopkeeperRouter.post("/billing/order", requireShopkeeperAuth, paymentLimiter, createRenewalOrderHandler);
 shopkeeperRouter.post("/billing/verify", requireShopkeeperAuth, paymentLimiter, verifyRenewalHandler);
 shopkeeperRouter.post("/logout", logoutHandler("shopkeeper"));

@@ -226,3 +226,12 @@ export const publicStatsLimiter = limiter(
   60,
   "Too many requests. Please try again later.",
 );
+// Looking up and redeeming coupon codes at the counter. Per shopkeeper, and far above what a busy till needs, so it
+// only ever stops someone trying codes in bulk (a code is also 8 characters from a 32-character alphabet).
+export const couponLimiter = limiter(
+  "coupon",
+  10 * MINUTE,
+  120,
+  "Too many coupon checks. Please wait a few minutes and try again.",
+  (req) => `coupon:${req.shopkeeperId ?? clientIp(req)}`,
+);

@@ -49,6 +49,9 @@ const PUBLIC_ROUTES = new Set([
   "POST /api/public/newsletter/unsubscribe",
   // the landing page's headline numbers: no input, three plain counts and nothing about any account; rate limited and cacheable
   "GET /api/public/stats",
+  // fetched by the web app's server to draw a notification's picture for the OS tray: authenticated by the
+  // HMAC of the send id in the address, and a wrong or missing signature is a plain 404; rate limited
+  "GET /api/public/notification-images/:sendId",
   // second step of signing in: authenticated by the short-lived token from the password step; throttled per account
   "POST /api/customers/login/mfa",
   // ends the browser session: needs no session on purpose (it only clears the caller's own cookie)

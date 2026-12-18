@@ -13,6 +13,7 @@ import {
   type TestPrisma,
 } from "../test/integration.js";
 import { NotificationError } from "../utils/notificationError.js";
+import { isValidNotificationImageSignature } from "../utils/notificationImageToken.js";
 
 const enabled = integrationConfigured();
 const HERO_URL = "https://res.cloudinary.com/demo/image/upload/hero.jpg";
@@ -96,6 +97,97 @@ describe("sendNotification", { skip: !enabled }, () => {
     await sendNotification(shopkeeperId, toMembers(designId));
     assert.equal(stub.messages()[0].data?.imageUrl, undefined);
     assert.match(stub.messages()[0].data?.body ?? "", /favourite shop/);
+  });
+
+  describe("whole-design picture for the OS tray", () => {
+    const originalFetch = globalThis.fetch;
+    const originalBase = process.env.FRONTEND_BASE_URL;
+    let requested: string[];
+
+    beforeEach(() => {
+      process.env.FRONTEND_BASE_URL = "https://app.example.test/";
+      requested = [];
+    });
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+      if (originalBase === undefined) delete process.env.FRONTEND_BASE_URL;
+      else process.env.FRONTEND_BASE_URL = originalBase;
+    });
+
+    function webAppAnswers(make: (url: string) => Response | Promise<Response>) {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        requested.push(String(input));
+        return make(String(input));
+      }) as typeof fetch;
+    }
+    const drawn = () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "Content-Type": "image/png" } });
+
+    it("sends the signed address of the drawn picture, drawn once for every device", async () => {
+      const { shopkeeperId, roomId } = await createShop(prisma);
+      const designId = await createDesign(prisma, shopkeeperId, { imageUrl: HERO_URL });
+      await createCustomer(prisma, { member: { roomId }, devices: 2 });
+      await createCustomer(prisma, { member: { roomId } });
+      webAppAnswers(drawn);
+
+      const result = await sendNotification(shopkeeperId, toMembers(designId));
+
+      assert.equal(requested.length, 1, "the picture is requested once, not once per device");
+      for (const message of stub.messages()) {
+        const url = new URL(String(message.data?.imageUrl));
+        assert.equal(url.origin + url.pathname, `https://app.example.test/notification-image/${result.id}`);
+        assert.equal(isValidNotificationImageSignature(result.id, url.searchParams.get("s") ?? ""), true);
+      }
+      assert.equal(requested[0], stub.messages()[0].data?.imageUrl);
+    });
+
+    it("gives a design without any photo a picture too", async () => {
+      const { shopkeeperId, roomId } = await createShop(prisma);
+      const designId = await createDesign(prisma, shopkeeperId);
+      await createCustomer(prisma, { member: { roomId } });
+      webAppAnswers(drawn);
+
+      await sendNotification(shopkeeperId, toMembers(designId));
+      assert.match(String(stub.messages()[0].data?.imageUrl), /^https:\/\/app\.example\.test\/notification-image\//);
+    });
+
+    for (const [name, answer] of [
+      ["the web app answers with an error", () => new Response("boom", { status: 500, headers: { "Content-Type": "text/plain" } })],
+      ["the answer is not an image", () => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })],
+      ["the web app cannot be reached", () => Promise.reject(new TypeError("fetch failed"))],
+    ] as const) {
+      it(`falls back to the design's own photo when ${name}`, async () => {
+        const { shopkeeperId, roomId } = await createShop(prisma);
+        const designId = await createDesign(prisma, shopkeeperId, { imageUrl: HERO_URL });
+        await createCustomer(prisma, { member: { roomId } });
+        webAppAnswers(answer);
+
+        await sendNotification(shopkeeperId, toMembers(designId));
+        assert.equal(stub.messages().length, 1, "the push still goes out");
+        assert.equal(stub.messages()[0].data?.imageUrl, HERO_URL);
+      });
+    }
+
+    it("falls back and sends no picture at all when there is neither", async () => {
+      const { shopkeeperId, roomId } = await createShop(prisma);
+      const designId = await createDesign(prisma, shopkeeperId);
+      await createCustomer(prisma, { member: { roomId } });
+      webAppAnswers(() => new Response("nope", { status: 404 }));
+
+      await sendNotification(shopkeeperId, toMembers(designId));
+      assert.equal(stub.messages()[0].data?.imageUrl, undefined);
+    });
+
+    it("does not call the web app at all when no web app address is configured", async () => {
+      delete process.env.FRONTEND_BASE_URL;
+      const { shopkeeperId, roomId } = await createShop(prisma);
+      const designId = await createDesign(prisma, shopkeeperId, { imageUrl: HERO_URL });
+      await createCustomer(prisma, { member: { roomId } });
+      webAppAnswers(drawn);
+
+      await sendNotification(shopkeeperId, toMembers(designId));
+      assert.equal(requested.length, 0);
+      assert.equal(stub.messages()[0].data?.imageUrl, HERO_URL);
+    });
   });
 
   it("marks priority-free sends as normal urgency with a 24h expiry", async () => {
@@ -217,6 +309,20 @@ describe("sendNotification", { skip: !enabled }, () => {
       (err: unknown) => err instanceof NotificationError && err.status === 404,
     );
     assert.equal(stub.messages().length, 0);
+  });
+
+  it("refuses a design with nothing in it, so customers never get a blank banner", async () => {
+    const { shopkeeperId, roomId } = await createShop(prisma);
+    await createCustomer(prisma, { member: { roomId } });
+    const designId = await createDesign(prisma, shopkeeperId);
+    const empty = sampleDesign();
+    await prisma.notificationDesign.update({ where: { id: designId }, data: { designJson: { ...empty, elements: [] } } });
+    await assert.rejects(
+      () => sendNotification(shopkeeperId, toMembers(designId)),
+      (err: unknown) => err instanceof NotificationError && err.status === 400 && /empty/i.test(err.message),
+    );
+    assert.equal(stub.messages().length, 0);
+    assert.equal(await prisma.notificationSend.count({ where: { shopkeeperId } }), 0, "nothing was recorded as sent");
   });
 
   it("freezes the design: editing it afterwards does not change what was delivered", async () => {

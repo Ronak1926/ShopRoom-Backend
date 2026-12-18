@@ -19,6 +19,7 @@ import { resolveAudienceDevices, usesRadius } from "./notificationAudience.servi
 import { logger } from "../lib/logger.js";
 import { fcmTokensInvalidated, notificationDevices, notificationSends } from "../lib/metrics.js";
 import { recordSendResult } from "./alerting.service.js";
+import { renderedNotificationImageUrl } from "./notificationImage.service.js";
 
 const FCM_BATCH_SIZE = 500;
 const FCM_CONCURRENCY = 4;
@@ -262,7 +263,11 @@ export async function dispatchSend(
   );
 
   const design = validateDesign(send.designVersion.designJson);
-  const heroImageUrl = design.valid ? findHeroImageUrl(design.data.elements) : undefined;
+  // The OS tray can only show one flat picture. Prefer the whole design drawn as one; if that cannot be drawn
+  // right now (not configured, web app down), fall back to the design's own first photo.
+  const imageUrl = design.valid
+    ? ((await renderedNotificationImageUrl(sendId)) ?? findHeroImageUrl(design.data.elements))
+    : undefined;
   const base: Record<string, string> = {
     type: "DESIGN_PUSH",
     sendId,
@@ -270,7 +275,7 @@ export async function dispatchSend(
     title: shop.shopName,
     body: send.message?.trim() || "New update from your favourite shop",
   };
-  if (heroImageUrl) base.imageUrl = heroImageUrl;
+  if (imageUrl) base.imageUrl = imageUrl;
 
   const batches = await mapWithConcurrency(
     chunk(planned, FCM_BATCH_SIZE),

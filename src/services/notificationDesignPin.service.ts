@@ -7,7 +7,7 @@
 
 import { prisma } from "../database/prisma.js";
 import { NotificationError } from "../utils/notificationError.js";
-import { toJsonInput } from "../utils/notificationDesign.js";
+import { designHasContent, toJsonInput } from "../utils/notificationDesign.js";
 import { validateDesign } from "./notificationValidation.service.js";
 import { useTemplate } from "./notificationTemplate.service.js";
 
@@ -38,6 +38,9 @@ export async function pinDesignVersion(
 
     const validated = validateDesign(design.designJson);
     if (!validated.valid) throw NotificationError.badRequest("Stored design is invalid");
+    if (!designHasContent(validated.data)) {
+      throw NotificationError.badRequest("This notification is empty. Add text or a picture in the Studio before sending it.");
+    }
 
     // Bumping first takes the design row's lock, so two sends of the same
     // design at once get distinct version numbers instead of colliding on the

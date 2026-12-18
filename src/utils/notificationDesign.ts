@@ -52,6 +52,23 @@ export function buildBlankDesign({
   };
 }
 
+type DesignNode = NotificationDesign["elements"][number];
+
+function showsSomething(node: DesignNode): boolean {
+  if (!node.visible) return false;
+  return node.children?.length ? node.children.some(showsSomething) : true;
+}
+
+/**
+ * Whether the design would show customers anything: a visible element, or a gradient, picture or pattern
+ * behind it. A blank canvas, or one with only a plain colour, would reach them as an empty banner.
+ */
+export function designHasContent(design: NotificationDesign): boolean {
+  if (design.elements.some(showsSomething)) return true;
+  const background = design.canvas.background.type;
+  return background === "GRADIENT" || background === "IMAGE" || background === "PATTERN";
+}
+
 /**
  * Re-roots an existing design document onto a new owned copy: fresh id/name,
  * declared source, DRAFT status, and refreshed timestamps. Used by both the

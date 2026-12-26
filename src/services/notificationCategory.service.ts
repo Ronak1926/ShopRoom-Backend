@@ -3,11 +3,18 @@
  */
 
 import { prisma } from "../database/prisma.js";
+import { cacheQuery } from "../lib/cache.js";
+import { CK, TTL } from "../lib/cacheKeys.js";
 
 export function listCategories() {
-  return prisma.notificationCategory.findMany({
-    where: { isActive: true },
-    orderBy: { sortOrder: "asc" },
-    select: { id: true, slug: true, name: true, icon: true },
-  });
+  return cacheQuery(
+    CK.categoriesAll(),
+    () =>
+      prisma.notificationCategory.findMany({
+        where: { isActive: true },
+        orderBy: { sortOrder: "asc" },
+        select: { id: true, slug: true, name: true, icon: true },
+      }),
+    TTL.LONG,
+  );
 }

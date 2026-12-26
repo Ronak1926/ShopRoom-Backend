@@ -10,6 +10,7 @@ import { createSocketServer } from "./realtime/socket.js";
 import { startNotificationScheduler } from "./services/notificationScheduler.service.js";
 import { startDataRetention } from "./services/dataRetention.service.js";
 import { logger } from "./lib/logger.js";
+import { cacheEnabled, getCacheRedis, closeCacheConnection } from "./lib/redis.js";
 
 // Refuse to run in production with missing or weak secrets (see config/env.ts).
 assertProductionConfig();
@@ -31,8 +32,12 @@ const httpServer = createServer(app);
 createSocketServer(httpServer);
 
 connectDatabase().then(() => {
-  // Clean up expired shopkeeper drafts on startup
   cleanupExpiredDrafts().catch((err) => logger.error("Draft cleanup failed", err));
+
+  if (cacheEnabled()) {
+    getCacheRedis();
+    logger.info("Cache Redis enabled");
+  }
 
   const port = process.env.PORT || 3000;
   httpServer.listen(port, () => {
@@ -42,3 +47,14 @@ connectDatabase().then(() => {
   startNotificationScheduler();
   startDataRetention();
 });
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+
+async function shutdown() {
+  logger.info("Shutting down…");
+  httpServer.close();
+  await closeCacheConnection();
+  logger.info("Shutdown complete");
+  process.exit(0);
+}

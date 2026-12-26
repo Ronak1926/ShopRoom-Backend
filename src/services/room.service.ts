@@ -13,6 +13,8 @@
 import { prisma } from "../database/prisma.js";
 import type { InvitePreview, GeoJsonPoint } from "../types/index.js";
 import { COUPON_SELECT, OFFER_SELECT, newCouponFor, toCouponView, type CouponView } from "./welcomeOffer.service.js";
+import { cacheQuery } from "../lib/cache.js";
+import { CK, TTL } from "../lib/cacheKeys.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -35,38 +37,46 @@ function toGeoJson(
 export async function getRoomByInviteCode(
   inviteCode: string,
 ): Promise<InvitePreview> {
-  const room = await prisma.room.findUnique({
-    where: { inviteCode },
-    include: {
-      shop: true,
-      welcomeOffer: { select: OFFER_SELECT },
+  const preview = await cacheQuery(
+    CK.roomByInvite(inviteCode),
+    async () => {
+      const room = await prisma.room.findUnique({
+        where: { inviteCode },
+        include: {
+          shop: true,
+          welcomeOffer: { select: OFFER_SELECT },
+        },
+      });
+
+      if (!room) return null;
+
+      const { shop, welcomeOffer } = room;
+
+      return {
+        shop: {
+          shopId: shop.id,
+          shopName: shop.shopName,
+          category: shop.category,
+          description: shop.description,
+          logoUrl: shop.logoUrl,
+          address: shop.address,
+          city: shop.city,
+          state: shop.state,
+          pincode: shop.pincode,
+          phoneNumber: shop.phoneNumber,
+          coordinates: toGeoJson(shop.latitude, shop.longitude),
+          createdAt: shop.createdAt.toISOString(),
+        },
+        membersCount: room.membersCount,
+        inviteCode: room.inviteCode,
+        offer: welcomeOffer?.enabled ? { title: welcomeOffer.title, validDays: welcomeOffer.validDays } : null,
+      } satisfies InvitePreview;
     },
-  });
+    TTL.MEDIUM,
+  );
 
-  if (!room) throw new Error("Invite code not found");
-
-  const { shop, welcomeOffer } = room;
-
-  return {
-    shop: {
-      shopId: shop.id,
-      shopName: shop.shopName,
-      category: shop.category,
-      description: shop.description,
-      logoUrl: shop.logoUrl,
-      address: shop.address,
-      city: shop.city,
-      state: shop.state,
-      pincode: shop.pincode,
-      phoneNumber: shop.phoneNumber,
-      coordinates: toGeoJson(shop.latitude, shop.longitude),
-      createdAt: shop.createdAt.toISOString(),
-    },
-    membersCount: room.membersCount,
-    inviteCode: room.inviteCode,
-    // Only an offer that is switched on is shown, so the invite page can promise what joining gets you.
-    offer: welcomeOffer?.enabled ? { title: welcomeOffer.title, validDays: welcomeOffer.validDays } : null,
-  };
+  if (!preview) throw new Error("Invite code not found");
+  return preview;
 }
 
 /**

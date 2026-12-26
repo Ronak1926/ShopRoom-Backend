@@ -111,6 +111,31 @@ function boundedInt(raw: string | undefined, fallback: number, min: number, max:
  * Size it so that (API instances x DB_POOL_MAX) stays under ~80% of Postgres's
  * max_connections; see docs/ops/PERFORMANCE.md. Out-of-range values fall back to defaults.
  */
+// ── Cache (Redis) ────────────────────────────────────────────────────────────
+
+export interface CacheConfig {
+  url: string;
+  prefix: string;
+}
+
+export function cacheConfig(env: Env = process.env): CacheConfig | null {
+  const url = (env.CACHE_REDIS_URL || env.REDIS_URL || "").trim();
+  if (!url) return null;
+  if (!/^rediss?:\/\//.test(url)) {
+    if (isProduction(env)) {
+      throw new Error("CACHE_REDIS_URL must start with redis:// or rediss://");
+    }
+    return null;
+  }
+  const prefix = (env.CACHE_KEY_PREFIX || "cc").trim();
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(prefix)) {
+    throw new Error("CACHE_KEY_PREFIX must be 1–32 alphanumeric, dash, or underscore characters");
+  }
+  return { url, prefix };
+}
+
+// ── Database pool ────────────────────────────────────────────────────────────
+
 export function dbPoolConfig(env: Env = process.env): DbPoolConfig {
   return {
     max: boundedInt(env.DB_POOL_MAX, 10, 1, 200),

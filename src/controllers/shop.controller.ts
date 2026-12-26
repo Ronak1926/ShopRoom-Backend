@@ -21,6 +21,8 @@ import { uploadImageToCloudinary } from "../lib/cloudinary.js";
 import { parseBody } from "../utils/validate.js";
 import type { GeoJsonPoint } from "../types/index.js";
 import { logger } from "../lib/logger.js";
+import { cacheQuery } from "../lib/cache.js";
+import { CK, TTL } from "../lib/cacheKeys.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -145,20 +147,25 @@ export async function getShopMembers(
 export async function getMyShop(req: Request, res: Response): Promise<void> {
   const shopkeeperId = req.shopkeeperId!;
 
-  const shop = await prisma.shop.findUnique({
-    where: { ownerId: shopkeeperId },
-    include: {
-      room: {
-        select: {
-          id: true,
-          inviteCode: true,
-          membersCount: true,
-          coverUrl: true,
-          createdAt: true,
+  const shop = await cacheQuery(
+    CK.shopByOwner(shopkeeperId),
+    () =>
+      prisma.shop.findUnique({
+        where: { ownerId: shopkeeperId },
+        include: {
+          room: {
+            select: {
+              id: true,
+              inviteCode: true,
+              membersCount: true,
+              coverUrl: true,
+              createdAt: true,
+            },
+          },
         },
-      },
-    },
-  });
+      }),
+    TTL.MEDIUM,
+  );
 
   if (!shop) {
     res.status(404).json({ message: "Shop not found" });
@@ -203,42 +210,52 @@ export async function getShopProfile(
   const shopkeeperId = req.shopkeeperId!;
 
   const [shopkeeper, shop] = await Promise.all([
-    prisma.shopkeeper.findUnique({
-      where: { id: shopkeeperId },
-      select: {
-        id: true,
-        email: true,
-        ownerName: true,
-        planType: true,
-        planExpiresAt: true,
-        createdAt: true,
-      },
-    }),
-    prisma.shop.findUnique({
-      where: { ownerId: shopkeeperId },
-      select: {
-        shopName: true,
-        category: true,
-        description: true,
-        logoUrl: true,
-        address: true,
-        city: true,
-        state: true,
-        pincode: true,
-        phoneNumber: true,
-        latitude: true,
-        longitude: true,
-        createdAt: true,
-        room: {
+    cacheQuery(
+      CK.shopkeeper(shopkeeperId),
+      () =>
+        prisma.shopkeeper.findUnique({
+          where: { id: shopkeeperId },
           select: {
-            inviteCode: true,
-            coverUrl: true,
-            membersCount: true,
+            id: true,
+            email: true,
+            ownerName: true,
+            planType: true,
+            planExpiresAt: true,
             createdAt: true,
           },
-        },
-      },
-    }),
+        }),
+      TTL.MEDIUM,
+    ),
+    cacheQuery(
+      CK.shopProfile(shopkeeperId),
+      () =>
+        prisma.shop.findUnique({
+          where: { ownerId: shopkeeperId },
+          select: {
+            shopName: true,
+            category: true,
+            description: true,
+            logoUrl: true,
+            address: true,
+            city: true,
+            state: true,
+            pincode: true,
+            phoneNumber: true,
+            latitude: true,
+            longitude: true,
+            createdAt: true,
+            room: {
+              select: {
+                inviteCode: true,
+                coverUrl: true,
+                membersCount: true,
+                createdAt: true,
+              },
+            },
+          },
+        }),
+      TTL.MEDIUM,
+    ),
   ]);
 
   if (!shopkeeper || !shop) {

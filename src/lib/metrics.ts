@@ -194,3 +194,9 @@ export const razorpayWebhooks = register(
 
 export const clientErrors = register(new Counter("client_errors_total", "Errors reported by the web app."));
 export const alertsFired = register(new Counter("alerts_fired_total", "Alerts raised by kind."));
+
+// ── Cache ────────────────────────────────────────────────────────────────────
+
+export const cacheHits = register(new Counter("cache_hits_total", "Cache hits by model."));
+export const cacheMisses = register(new Counter("cache_misses_total", "Cache misses by model."));
+export const cacheRedisUp = register(new Gauge("cache_redis_up", "1 if the cache Redis connection is healthy."));

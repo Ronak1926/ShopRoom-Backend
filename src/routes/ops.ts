@@ -12,6 +12,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { prisma } from "../database/prisma.js";
 import { logger } from "../lib/logger.js";
 import { renderMetrics } from "../lib/metrics.js";
+import { cacheEnabled, pingCache } from "../lib/redis.js";
 
 const READY_TIMEOUT_MS = 2000;
 
@@ -24,13 +25,21 @@ opsRouter.get("/healthz", (_req, res) => {
 opsRouter.get("/readyz", async (_req, res) => {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
-      prisma.$queryRaw`SELECT 1`,
-      new Promise((_, reject) => {
+    const checks: Record<string, string> = {};
+    const dbOk = await Promise.race([
+      prisma.$queryRaw`SELECT 1`.then(() => true),
+      new Promise<boolean>((_, reject) => {
         timer = setTimeout(() => reject(new Error("database check timed out")), READY_TIMEOUT_MS);
       }),
     ]);
-    res.json({ status: "ok", database: "up" });
+    checks.database = dbOk ? "up" : "down";
+
+    if (cacheEnabled()) {
+      checks.cache = (await pingCache()) ? "up" : "down";
+    }
+
+    const allUp = Object.values(checks).every((v) => v === "up");
+    res.json({ status: allUp ? "ok" : "degraded", ...checks });
   } catch (err) {
     logger.warn("Readiness check failed", undefined, err);
     res.status(503).json({ status: "unavailable", database: "down" });

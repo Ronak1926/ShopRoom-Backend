@@ -18,6 +18,7 @@ import { roomsRouter } from "./routes/rooms.js";
 import { messagesRouter } from "./routes/messages.js";
 import { notificationsRouter } from "./routes/notifications.js";
 import { notificationDeliveryRouter } from "./routes/notificationDelivery.js";
+import { setupSwagger } from "./swagger.js";
 
 export const app = express();
 
@@ -75,6 +76,8 @@ app.use("/api/notifications/assets", imageBody);
 app.use("/api/notifications", express.json({ limit: "1mb" }));
 
 app.use(express.json({ limit: "100kb" }));
+
+setupSwagger(app);
 
 // Exported so tests can walk every route and check its authentication.
 //

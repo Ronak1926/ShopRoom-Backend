@@ -13,6 +13,7 @@ import { prisma } from "../database/prisma.js";
 import { logger } from "../lib/logger.js";
 import { renderMetrics } from "../lib/metrics.js";
 import { cacheEnabled, pingCache } from "../lib/redis.js";
+import { queueEnabled, getQueueRedis } from "../queue/index.js";
 
 const READY_TIMEOUT_MS = 2000;
 
@@ -36,6 +37,19 @@ opsRouter.get("/readyz", async (_req, res) => {
 
     if (cacheEnabled()) {
       checks.cache = (await pingCache()) ? "up" : "down";
+    }
+
+    if (queueEnabled()) {
+      try {
+        const redis = getQueueRedis();
+        const pong = redis ? await Promise.race([
+          redis.ping(),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("queue ping timeout")), 1500)),
+        ]) : null;
+        checks.queue = pong === "PONG" ? "up" : "down";
+      } catch {
+        checks.queue = "down";
+      }
     }
 
     const allUp = Object.values(checks).every((v) => v === "up");

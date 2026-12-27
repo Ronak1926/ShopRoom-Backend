@@ -1,0 +1,16 @@
+services:
+  queue-redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    command: >
+      redis-server
+      --maxmemory 128mb
+      --maxmemory-policy noeviction
+      --appendonly yes
+    volumes:
+      - queue-redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  queue-redis-data:

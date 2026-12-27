@@ -11,6 +11,7 @@ import { startNotificationScheduler } from "./services/notificationScheduler.ser
 import { startDataRetention } from "./services/dataRetention.service.js";
 import { logger } from "./lib/logger.js";
 import { cacheEnabled, getCacheRedis, closeCacheConnection } from "./lib/redis.js";
+import { queueEnabled, startWorkers, registerRepeatableJobs, closeAllWorkers, closeAllQueues, closeQueueConnection } from "./queue/index.js";
 
 // Refuse to run in production with missing or weak secrets (see config/env.ts).
 assertProductionConfig();
@@ -44,8 +45,15 @@ connectDatabase().then(() => {
     logger.info("Server started", { port: Number(port) });
   });
 
-  startNotificationScheduler();
-  startDataRetention();
+  if (queueEnabled() && process.env.RUN_WORKERS !== "false") {
+    startWorkers();
+    registerRepeatableJobs().catch((err) => logger.error("Failed to register repeatable jobs", err));
+    logger.info("BullMQ workers started");
+  } else {
+    startNotificationScheduler();
+    startDataRetention();
+    if (!queueEnabled()) logger.warn("QUEUE_REDIS_URL not set; using in-process timers");
+  }
 });
 
 process.on("SIGTERM", shutdown);
@@ -54,6 +62,9 @@ process.on("SIGINT", shutdown);
 async function shutdown() {
   logger.info("Shutting down…");
   httpServer.close();
+  await closeAllWorkers();
+  await closeAllQueues();
+  await closeQueueConnection();
   await closeCacheConnection();
   logger.info("Shutdown complete");
   process.exit(0);

@@ -109,6 +109,10 @@ async function deliver(sendId: string, speed: "STANDARD" | "PRIORITY", joinedBef
   }
 }
 
+export async function runScheduleById(scheduleId: string): Promise<void> {
+  return runSchedule(scheduleId);
+}
+
 async function runSchedule(scheduleId: string): Promise<void> {
   const schedule = await prisma.notificationSchedule.findUnique({
     where: { id: scheduleId },
